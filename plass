@@ -79,8 +79,10 @@ sub switchstore {
 		$target_dir = dirname($target_dir);
 	}
 
+	return $entry if $target_dir eq ".";
+
 	chdir "$target_dir";
-	$entry = substr $entry, 0, length($target_dir);
+	$entry = substr $entry, length($target_dir);
 	$entry =~ s,^/*,,;
 	$store = $target_dir;
 	return $entry;
