@@ -80,7 +80,8 @@ sub switchstore {
 	}
 
 	chdir "$target_dir";
-	$entry =~ s,$target_dir/*,,;
+	$entry = substr $entry, 0, length($target_dir);
+	$entry =~ s,^/*,,;
 	$store = $target_dir;
 	return $entry;
 }
