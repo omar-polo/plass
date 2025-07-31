@@ -28,8 +28,10 @@ use File::Basename;
 use File::Find;
 use File::Path qw(make_path);
 use File::Temp qw(tempfile);
+use File::Copy;
 
-my $store = $ENV{'PLASS_STORE'} // $ENV{'HOME'}.'/.password-store';
+my $store_root = $ENV{'PLASS_STORE'} // $ENV{'HOME'}.'/.password-store';
+my $store = $store_root;
 
 my $gpg = $ENV{'PLASS_GPG'} // 'gpg';
 my @gpg_flags = qw(--quiet --compress-algo=none --no-encrypt-to --use-agent);
@@ -41,6 +43,7 @@ my %subcmd = (
 	mv	=> [\&cmd_mv,		"from to"],
 	rm	=> [\&cmd_rm,		"entries..."],
 	tee	=> [\&cmd_tee,		"[-q] entry"],
+	key	=> [\&cmd_key,		"command"],
     );
 
 my $usage = "[-h] command [argument ...]";
@@ -67,7 +70,6 @@ chdir $store;
 $fn->();
 exit 0;
 
-
 # utils
 
 sub switchstore {
@@ -94,7 +96,16 @@ sub name2file {
 	return $f;
 }
 
+sub fprt2uid {
+	my $f = shift;
+	die "invalid fingerprint format\n" unless $f =~ m,^[A-Z0-9]{40}$,;
+	return map {
+		/^(?:[^:]*:){9}([^:]*):/
+	} grep(/^uid/, `$gpg --list-keys --with-colons $f 2> /dev/null`);
+}
+
 sub edit {
+	my @recipient;
 	my ($editor, $fh, $tempfile, $epath) = @_;
 
 	open (my $stdout, ">&", STDOUT) or die "can't redirect stdout: $!";
@@ -115,25 +126,26 @@ sub edit {
 		return;
 	}
 
-	system ($gpg, @gpg_flags, '-e', recipient(), '-o', $epath,
+	push @recipient, '-r', $_ foreach store_ids();
+	system ($gpg, @gpg_flags, '-e', @recipient, '-o', $epath,
 	    '--batch', '--yes', $tempfile);
-	
+
 	die "gpg failed" if $? != 0;
 }
 
-sub recipient {
-	my @flags = ();
+sub store_ids {
+	my @ids = ();
 
 	open my $fh, '<', ".gpg-id"
-	    or die "can't open recipient file";
+	    or return ();
 
 	while (<$fh>) {
 		chomp;
-		push @flags, "-r", $_;
+		push @ids, $_;
 	}
 
 	close($fh);
-	return @flags;
+	return @ids;
 }
 
 sub passfind {
@@ -205,7 +217,49 @@ sub got_ci {
 	    or die "failed to exec got: $!";
 }
 
-
+sub reencrypt_store {
+	my @recipient;
+	my @entries;
+
+	# search directories from the store root
+	chdir $store_root;
+	find({
+		wanted => sub {
+			my $raw = $_;
+			$_ = decode(locale => $_);
+			if (m,/.git$, || m,/.got$,
+				|| (-d and -f "$_/.gpg-id" and $_ ne $store)) {
+				$File::Find::prune = 1;
+				return;
+			}
+			return unless -f $raw && m,.gpg$,;
+			s,^$store/*,,;
+			push @entries, $_;
+		},
+		no_chdir => 1,
+		follow_fast => 1,
+	}, ($store));
+
+	chdir $store;
+	push @recipient, '-r', $_ foreach store_ids();
+	say @recipient;
+	foreach (@entries) {
+		say "reencrypting $_";
+		my ($fh, $tempfile) = tempfile "/tmp/plass-XXXXXXXXXX";
+		my $ecmd = join(' ', $gpg, @gpg_flags, '-e', @recipient,
+			'-o', $tempfile, '--batch', '--yes', '-');
+		my $dcmd = join(' ', $gpg, @gpg_flags, '--batch', '--yes', '-d', $_);
+		open(my $ph, '|-', $ecmd)
+			or die "couldn't open a pipe into gpg $!";
+		print $ph `$dcmd`;
+		die "$gpg exited with $?\n" if $? != 0;
+		close($ph);
+		close($fh);
+		move($tempfile, $_) or die "The move operation failed: $!";
+		unlink $tempfile;
+	}
+}
+
 # cmds
 
 sub cmd_cat {
@@ -282,6 +336,7 @@ sub cmd_rm {
 
 sub cmd_tee {
 	my $q;
+	my @recipient;
 	GetOptions(
 		'h|?' => \&usage,
 		'q'   => \$q,
@@ -295,7 +350,8 @@ sub cmd_tee {
 	make_path(dirname $file);
 	$file = switchstore $file;
 
-	my @args = ($gpg, @gpg_flags, '-e', recipient(),
+	push @recipient, '-r', $_ foreach store_ids();
+	my @args = ($gpg, @gpg_flags, '-e', @recipient,
 	    '--batch', '--yes', '-o', $file);
 	open my $fh, '|-', @args;
 
@@ -313,4 +369,139 @@ sub cmd_tee {
 
 	got_add $file;
 	got_ci $msg;
+}
+
+sub key_add {
+	my @new;
+	my @all;
+	GetOptions('h|?' => \&usage) or usage;
+	usage unless @ARGV;
+
+	my $dir = shift;
+	my $file = '.gpg-id';
+	my $msg = '+ids at ' . $dir;
+
+	# TODO: hide STDERR from got info
+	# skip untracked directories e.g. symlinked stores
+	got 'info', $dir;
+	die "target directory is not in store\n" if ($?);
+
+	chdir $dir;
+	@all = store_ids();
+
+	while (@ARGV) {
+		my $f = shift @ARGV;
+		say STDERR "duplicate fingerprint $f, skipping"
+			and next if (grep /$f$/, @all);
+		say STDERR "no public key for fingerprint $f, skipping"
+			and next if (!(fprt2uid $f));
+		push @new, $f;
+	}
+	return if (!@new);
+	push @all, @new;
+
+	open my $fh, '>', $file
+	    or die "can't open $file file";
+
+	say $fh $_ foreach @all;
+	close($fh);
+
+	$store = $dir;
+	reencrypt_store;
+	got_add $file;
+	got_ci $msg;
+}
+
+sub key_del {
+	my %new;
+	my @del;
+	GetOptions('h|?' => \&usage) or usage;
+	usage unless @ARGV;
+
+	my $dir = shift;
+	my $file = '.gpg-id';
+	my $msg = '-ids at ' . $dir;
+
+	# TODO: hide STDERR from got info
+	# skip untracked directories e.g. symlinked stores
+	got 'info', $dir;
+	die "target directory is not in store\n" if ($?);
+
+	switchstore "$dir/dummy"; # too hacky?
+	%new = map { $_ => 1 } store_ids();
+
+	foreach my $f (@ARGV) {
+		say STDERR "fingerprint $f not found, skipping"
+			and next if (!$new{$f});
+		push @del, $f;
+	}
+	return if (!@del);
+	delete @new{@del};
+
+	if (!%new) {
+		die "at least one id is needed for the root directory",
+		    " of the password store\n" if ($store eq $store_root);
+
+		# reset $store and find the next parent .gpg-id file required
+		# to encrypt $dir
+		got_rm $file;
+		chdir $store_root;
+		$store = $store_root;
+		switchstore "$dir/dummy"; # too hacky?
+		reencrypt_store;
+		got_ci $msg;
+		return;
+	}
+
+	open my $fh, '>', $file
+	    or die "can't open $file file";
+
+	# the order is not guaranteed here
+	say $fh $_ foreach (keys %new);
+	close($fh);
+
+	reencrypt_store;
+	got_add $file;
+	got_ci $msg;
+}
+
+sub key_list {
+	my @nouid;
+	GetOptions('h|?' => \&usage) or usage;
+	usage if @ARGV;
+
+	switchstore shift . "/dummy"; # too hacky?
+
+	foreach my $f (store_ids()) {
+		my @u = fprt2uid $f;
+		push @nouid, $f and next if (!@u);
+		printf "%s %s\n", $f, $_ foreach @u;
+	}
+	printf "%s unknown\n", $_ foreach @nouid;
+}
+
+sub cmd_key {
+	my $kfn;
+	my $kcmd;
+	GetOptions('h|?' => \&usage) or usage;
+	usage unless @ARGV;
+
+	my $dir = $store;
+	my %key_subcmd = (
+		add	=> [\&key_add,	"add [at dir] fingerprint..."],
+		del	=> [\&key_del,	"del [at dir] fingerprint..."],
+		list	=> [\&key_list,	"list [at dir]"],
+	);
+
+	$kcmd = shift @ARGV;
+	usage unless defined $key_subcmd{$kcmd};
+	($kfn, $usage) = @{$key_subcmd{$kcmd}};
+
+	if (@ARGV && $ARGV[0] eq 'at') {
+		shift @ARGV;
+		$dir = shift @ARGV // usage;
+		die "target directory doesn't exist\n" unless (-d $dir);
+	}
+
+	$kfn->($dir);
 }
