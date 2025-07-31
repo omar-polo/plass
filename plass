@@ -242,20 +242,29 @@ sub reencrypt_store {
 
 	chdir $store;
 	push @recipient, '-r', $_ foreach store_ids();
-	say @recipient;
-	foreach (@entries) {
-		say "reencrypting $_";
+	foreach my $entry (@entries) {
+		say "reencrypting $entry";
 		my ($fh, $tempfile) = tempfile "/tmp/plass-XXXXXXXXXX";
-		my $ecmd = join(' ', $gpg, @gpg_flags, '-e', @recipient,
-			'-o', $tempfile, '--batch', '--yes', '-');
-		my $dcmd = join(' ', $gpg, @gpg_flags, '--batch', '--yes', '-d', $_);
-		open(my $ph, '|-', $ecmd)
-			or die "couldn't open a pipe into gpg $!";
-		print $ph `$dcmd`;
-		die "$gpg exited with $?\n" if $? != 0;
+		open(my $ph, '|-', $gpg, @gpg_flags, '-e', @recipient,
+		     '-o', $tempfile, '--batch', '--yes', '-')
+		    or die "couldn't open a pipe into gpg $!";
+
+		eval {
+			# redirect stdout to the pipe
+			open (my $stdout, ">&", STDOUT) or die "can't dup(2) stdout: $!";
+			open (STDOUT, ">&", $ph) or die "can't redirect stdout: $!";
+			system ($gpg, @gpg_flags, '--batch', '--yes', '-d', $entry);
+			open (STDOUT, ">&", $stdout) or die "can't restore stdout: $!";
+			die "$gpg -d exited with $?\n" if $? != 0;
+		};
+		if ($@) {
+			unlink $tempfile;
+			die "$@\n" if $@;
+		}
+
 		close($ph);
 		close($fh);
-		move($tempfile, $_) or die "The move operation failed: $!";
+		move($tempfile, $entry) or die "The move operation failed: $!";
 		unlink $tempfile;
 	}
 }
