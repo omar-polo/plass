@@ -244,7 +244,7 @@ sub reencrypt_store {
 	push @recipient, '-r', $_ foreach store_ids();
 	foreach my $entry (@entries) {
 		say "reencrypting $entry";
-		my ($fh, $tempfile) = tempfile "/tmp/plass-XXXXXXXXXX";
+		my ($fh, $tempfile) = tempfile "./plass-XXXXXXXXXX";
 		open(my $ph, '|-', $gpg, @gpg_flags, '-e', @recipient,
 		     '-o', $tempfile, '--batch', '--yes', '-')
 		    or die "couldn't open a pipe into gpg $!";
