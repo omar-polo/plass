@@ -34,7 +34,7 @@ my $store_root = $ENV{'PLASS_STORE'} // $ENV{'HOME'}.'/.password-store';
 my $store = $store_root;
 
 my $gpg = $ENV{'PLASS_GPG'} // 'gpg';
-my @gpg_flags = qw(--quiet --compress-algo=none --no-encrypt-to --use-agent);
+my @gpg_flags = qw(--quiet --compress-algo=none --no-encrypt-to --use-agent --trust-model always);
 
 my %subcmd = (
 	cat	=> [\&cmd_cat,		"entries..."],
