@@ -279,6 +279,8 @@ sub cmd_cat {
 		my $file = name2file(shift @ARGV);
 		system ($gpg, @gpg_flags, '-d', $file);
 		die "failed to exec $gpg: $!" if $? == -1;
+		my $code = $? >> 8;
+		exit $code if $code != 0;
 	}
 }
 
