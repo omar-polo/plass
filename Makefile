@@ -16,7 +16,7 @@ PREFIX=		/usr/local
 BINDIR=		${PREFIX}/bin
 MANDIR=		${PREFIX}/man
 
-.PHONY: all clean dist install-local install lint mans
+.PHONY: all clean dist install-local install lint check test mans
 
 all: ${PROGS}
 
@@ -37,6 +37,10 @@ install: ${PROGS}
 
 lint:
 	man -Tlint -Wstyle -l ${MANS}
+
+test: check
+check:
+	${MAKE} -C test
 
 .SUFFIXES: .1 .1.html
 .1.1.html:
